@@ -1,0 +1,28 @@
+# Python environments and caches
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local configuration
+.env
+
+# Runtime output
+logs/
+
+# Source, proof, and generated data remain local
+data/raw/**
+data/proof/**
+data/staging/**
+data/quarantine/**
+data/warehouse/**
+*.db
+*.sqlite
+*.sqlite3
+
+# Local recovery copies
+.local_backup/
+
+# Private course documents containing student information
+docs/proposal/*.docx
+docs/proposal/*.pdf

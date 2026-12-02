@@ -227,7 +227,7 @@ def extract(session: requests.Session, start: date, end: date, filters: dict,
                     "start_date_utc": str(start), "end_date_utc_inclusive": str(end),
                     "filters": filters, "monthly_windows": len(windows), "summary": summary,
                     "count_responses": counts, "event_responses": downloads}
-        (stage / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        (stage / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
         publish(stage, target)
     if status == "provisional":
         LOG.warning("Requested period was still open at extraction time. Rerun after %s UTC.", end)

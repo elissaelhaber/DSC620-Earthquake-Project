@@ -93,7 +93,7 @@ def build(stage: Path, rows: dict, notes: list, start: date, end: date) -> tuple
     failures, tally = [], {}
     warnings, blocked = Counter(), Counter()
     parents = {name: {} for name in DATASETS[:2]}
-    with (stage / "warnings.jsonl").open("w", encoding="utf-8") as advisory:
+    with (stage / "warnings.jsonl").open("w", encoding="utf-8", newline="\n") as advisory:
         def warn(rule, dataset, line, detail):
             warnings[rule] += 1
             line_json(advisory, {"rule_id": rule, "dataset": dataset, "staging_line": line, "detail": detail})
@@ -103,7 +103,7 @@ def build(stage: Path, rows: dict, notes: list, start: date, end: date) -> tuple
             key = "geoname_id" if dataset == "populated_places" else "event_id"
             ids = rules.key_counts(records, key)
             rejected = 0
-            with (stage / f"accepted_{dataset}.jsonl").open("w", encoding="utf-8") as stream:
+            with (stage / f"accepted_{dataset}.jsonl").open("w", encoding="utf-8", newline="\n") as stream:
                 for line, row in enumerate(records, 1):
                     if dataset == "earthquakes":
                         errors = rules.earthquake_errors(row, ids, start, end)
@@ -198,8 +198,8 @@ def run_quality(data: Path, *, connection: sqlite3.Connection | None = None) -> 
                       output_sha256={p.name: checksum(p) for p in sorted(stage.iterdir())})
         snapshot = hashlib.sha256(json.dumps(report, sort_keys=True).encode()).hexdigest()
         report["snapshot_id"] = snapshot
-        (stage / "quality_report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-        (stage / "summary.md").write_text(summary_text(report), encoding="utf-8")
+        (stage / "quality_report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8", newline="\n")
+        (stage / "summary.md").write_text(summary_text(report), encoding="utf-8", newline="\n")
         if any(checksum(source / name) != digest for name, digest in hashes.items()):
             raise ValueError("Milestone 3 inputs changed during validation")
         return publish(stage, output, data / "warehouse/earthquakes.db", snapshot, failures, connection=connection)

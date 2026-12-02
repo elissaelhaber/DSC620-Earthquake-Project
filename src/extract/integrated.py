@@ -86,7 +86,7 @@ def main(argv: list[str] | None = None) -> int:
         output = json.dumps(summary, indent=2)
         if run_dir is not None:
             destination = run_dir / "summary.json"
-            destination.write_text(output + "\n", encoding="utf-8")
+            destination.write_text(output + "\n", encoding="utf-8", newline="\n")
             LOG.info("Unified summary: %s", destination)
         print(output)
         return 0 if summary["status"] == "passed" else 1

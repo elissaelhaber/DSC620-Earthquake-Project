@@ -3,6 +3,8 @@
 import hashlib
 import json
 import random
+import sqlite3
+from contextlib import closing
 from datetime import UTC, date, datetime
 from zipfile import ZipFile
 
@@ -13,6 +15,7 @@ from src.transform.earthquakes import stage_event, utc_timestamp
 from src.transform.fields import coordinate, number
 from src.transform.matching import PlaceIndex, haversine_km, join_earthquakes
 from src.transform.populated_places import parse_population, stage_place
+from src.transform.sqlite_staging import materialize
 
 DAY = date(2020, 1, 1)
 
@@ -100,6 +103,37 @@ def test_left_join_keeps_invalid_and_unmatched_events():
         assert [r["source_row"] for r in rows] == [1, 2]
         assert [r["match_status"] for r in rows] == statuses
         assert rows[1]["distance_km"] is None and rows[1]["nearest_geoname_id"] is None
+
+
+def test_sql_staging_preserves_physical_rows_and_quality_details(tmp_path):
+    events = [stage_event(feature(key), "events", line, DAY, DAY)
+              for line, key in enumerate(("dup", "dup", None), 1)]
+    places = [stage_place(fields(key), "LB", "LB.zip", line)
+              for line, key in enumerate(("1", "1", "", "-99999999999999999999"), 1)]
+    for row in events[:2]:
+        row["issues"].append("duplicate_event_id")
+    for row in places[:2]:
+        row["issues"].append("duplicate_geoname_id")
+    places[0].update(place_name="Beyrouth — بيروت", warnings=["invalid_dem_format"])
+    joined = join_earthquakes(events, places)
+    datasets = {"earthquakes": events, "populated_places": places, "earthquake_nearest_places": joined}
+    for name, rows in datasets.items():
+        with (tmp_path / f"{name}.jsonl").open("w", encoding="utf-8", newline="\n") as stream:
+            pipeline.write_rows(stream, rows)
+    materialize(tmp_path, {name: len(rows) for name, rows in datasets.items()})
+    with closing(sqlite3.connect(tmp_path / "staging.db")) as db:
+        db.row_factory = sqlite3.Row
+        for table, rows in (("stg_usgs_earthquakes", events), ("stg_geonames_populated_places", places),
+                            ("stg_earthquake_nearest_places", joined)):
+            stored = db.execute(f"SELECT * FROM {table} ORDER BY source_row")
+            for actual, expected in zip(stored, rows, strict=True):
+                columns = dict(actual)
+                assert json.loads(columns.pop("record_json")) == expected
+                for field in ("issues", "warnings"):
+                    columns[field] = json.loads(columns[field])
+                if expected.get("geoname_id") == -99999999999999999999:
+                    expected = {**expected, "geoname_id": None}
+                assert columns == expected
 
 
 def test_snapshot_duplicates_scope_audit_and_failed_rerun(tmp_path, monkeypatch):

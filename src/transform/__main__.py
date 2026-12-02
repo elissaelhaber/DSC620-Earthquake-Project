@@ -16,6 +16,7 @@ from src.transform.earthquakes import read_events
 from src.transform.matching import join_earthquakes
 from src.transform.populated_places import read_places
 from src.transform.profiling import distribution, markdown, profile_events, profile_places
+from src.transform.sqlite_staging import materialize
 
 
 def check_files(folder: Path, entries: list[dict]) -> None:
@@ -55,7 +56,7 @@ def transform(raw: Path, staging: Path, start: date = START, end: date = END) ->
     with TemporaryDirectory(prefix=".transform-", dir=staging) as temp:
         stage = Path(temp) / "snapshot"
         stage.mkdir()
-        with (stage / "source_issues.jsonl").open("w", encoding="utf-8") as stream:
+        with (stage / "source_issues.jsonl").open("w", encoding="utf-8", newline="\n") as stream:
             write_rows(stream, (r for r in events if r["issues"] or r["warnings"]))
             places, gazetteer = profile_places(read_places(raw, g_dir, geo), stream)
         expect(gazetteer["total"], geo["total_records"], "GeoNames profiled rows")
@@ -76,12 +77,14 @@ def transform(raw: Path, staging: Path, start: date = START, end: date = END) ->
                                       for p, b in inputs.items()},
                   "requested_utc_dates": [str(start), str(end)], "usgs": profile_events(events),
                   "geonames": gazetteer, "join": join_stats}
-        for name, rows in (("earthquakes", events), ("populated_places", places),
-                           ("earthquake_nearest_places", joined)):
-            with (stage / f"{name}.jsonl").open("w", encoding="utf-8") as stream:
+        datasets = {"earthquakes": events, "populated_places": places, "earthquake_nearest_places": joined}
+        for name, rows in datasets.items():
+            with (stage / f"{name}.jsonl").open("w", encoding="utf-8", newline="\n") as stream:
                 write_rows(stream, rows)
-        (stage / "profile.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
-        (stage / "profile.md").write_text(markdown(report), encoding="utf-8")
+        materialize(stage, {name: len(rows) for name, rows in datasets.items()})
+        (stage / "profile.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n",
+                                            encoding="utf-8", newline="\n")
+        (stage / "profile.md").write_text(markdown(report), encoding="utf-8", newline="\n")
         # Source extractors publish data and manifests together. Detect a refresh during this run.
         for path, original in inputs.items():
             if path.read_bytes() != original:

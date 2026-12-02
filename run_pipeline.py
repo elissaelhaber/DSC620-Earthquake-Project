@@ -37,7 +37,7 @@ def protected_files(project: Path, reuse_raw: bool) -> dict:
 
 def save_summary(report: dict, folder: Path) -> None:
     scratch = folder / "summary.tmp"
-    scratch.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    scratch.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8", newline="\n")
     scratch.replace(folder / "summary.json")
 
 

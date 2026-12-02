@@ -9,9 +9,9 @@ How did earthquake activity in the Eastern Mediterranean from 2020 through 2026 
 ## Data sources
 
 - [USGS Earthquake Catalog](https://earthquake.usgs.gov/fdsnws/event/1/) REST API, returned as GeoJSON.
-- [GeoNames geographical data](https://download.geonames.org/export/dump/) downloaded as ZIP/TXT files. The preliminary extraction uses Lebanon (`LB.zip`).
+- [GeoNames geographical data](https://download.geonames.org/export/dump/) downloaded as ZIP/TXT files. The original proposal proof sampled Lebanon alone. Production uses the whole-country archives for Lebanon (`LB`), Turkey (`TR`) and Cyprus (`CY`).
 
-Neither public source requires an API key for the planned use.
+Both public sources allow the project's extraction without an API key. The pipeline requires no project environment variables or `.env` file. The source URLs and production country list are constants in the extractors. The runner accepts the date range and offline mode as command-line options.
 
 ## Run the complete pipeline
 
@@ -42,7 +42,7 @@ For an **offline demonstration**, use the matching local USGS range directory an
 | Stage | Output | Verification |
 |---|---|---|
 | Extract and verify | `data/raw/usgs/<start>_<end>/` and `data/raw/geonames/` | Source counts, checksums, date windows, event IDs, ZIP integrity, country codes and populated-place counts. |
-| Transform and join | `data/staging/milestone3/` | Manifest hashes, profile, scope counts and one analytical row per earthquake. |
+| Transform and join | `data/staging/milestone3/` | Manifest hashes, profile, scope counts, one analytical row per earthquake and SQLite counts reconciled with JSONL. |
 | Quality | `data/staging/milestone4/<snapshot_id>/` and SQLite quality tables | Input profile hash, accepted parents, quarantine findings and row reconciliation. |
 | Load and verify | `data/warehouse/earthquakes.db` | Current quality snapshot, complete row projections against accepted inputs, unique keys, database integrity and foreign keys. |
 
@@ -55,6 +55,8 @@ Generated datasets, SQLite files, backups, run logs and the local virtual enviro
 ## Current status
 
 Milestones 1–6 cover proposal evidence, extraction, transformation, quality validation, warehouse loading and end-to-end orchestration. The verified USGS snapshot covers January 1, 2020 through December 1, 2026 inclusive. GeoNames supplies whole-country snapshots for Lebanon, Turkey and Cyprus.
+
+Milestone 6.5 added relational staging and standardized generated text. In two verified Windows runs with `--reuse-raw`, the first LF build advanced the quality snapshot from `6f15a3e836fd…` to `491b804d2083…`. The second reused that ID. Both matched the pre-change warehouse rows and keys exactly, with 1,414 facts, 59,622 places and 686 dates.
 
 The preliminary extraction proof has already produced:
 
@@ -89,8 +91,35 @@ The dates select one complete production USGS snapshot. The transformer reads th
 | `earthquakes.jsonl` | One typed row per source feature, including invalid and duplicate rows. |
 | `populated_places.jsonl` | One typed row per class-P record, including flagged candidates. |
 | `earthquake_nearest_places.jsonl` | One row per earthquake with its attributes, match status, nearest ID, country, name and distance in km. |
+| `staging.db` | Relational copy of the three typed JSONL datasets. The two source tables and the derived match table are built before publishing the directory. |
 | `source_issues.jsonl` | Source rows with a blocking issue or an advisory warning, including out-of-scope geographic rows with independent quality issues. |
 | `profile.md` and `profile.json` | Readable findings and machine-readable counts, distributions, input manifest hashes and join reconciliation. |
+
+### Inspect staging in DBeaver
+
+Create a **New Database Connection**, select **SQLite**, and browse to `data/staging/milestone3/staging.db`. Expand **Tables** or open a SQL Editor on this connection. Disconnect before rerunning the pipeline on Windows so the snapshot directory can be replaced, then reconnect to see the new tables.
+
+| SQLite table | JSONL dataset | Verified rows |
+|---|---|---:|
+| `stg_usgs_earthquakes` | `earthquakes.jsonl` | 1,414 |
+| `stg_geonames_populated_places` | `populated_places.jsonl` | 59,622 |
+| `stg_earthquake_nearest_places` | `earthquake_nearest_places.jsonl` | 1,414 |
+
+```sql
+SELECT 'USGS earthquakes' AS dataset, COUNT(*) AS rows FROM stg_usgs_earthquakes
+UNION ALL SELECT 'GeoNames candidates', COUNT(*) FROM stg_geonames_populated_places
+UNION ALL SELECT 'Nearest-place matches', COUNT(*) FROM stg_earthquake_nearest_places;
+```
+
+The tables represent the existing two sources and their derived join. Each row has a primary key of `(source_file, source_row)` and a nonunique index on its source business key. Nullable columns expose text, integers and measured values directly. The `issues` and `warnings` columns contain JSON arrays. `record_json` retains the complete staged line, including the exact decimal value if a source integer falls outside SQLite's signed 64-bit range and its SQL projection is NULL. Milestone 4 continues to validate the JSONL files.
+
+Of 134,863 geographic records, 75,241 belonged to known feature classes outside class P. The profile and quality report count these as scope exclusions. All 59,622 class-P candidates passed quality validation. A table build or count failure stops transformation before publication, preserving the prior snapshot.
+
+### Snapshot portability
+
+New production manifests, staging and quality text files, and JSON run summaries use UTF-8 with LF line endings. Offline runs use the original manifest and source bytes. The quality ID includes hashes of staged and accepted files, so rebuilding a Windows CRLF snapshot with LF can produce a new ID once. Earlier quality snapshots retain their files and validation timestamps.
+
+Identical inputs on the same platform reproduce the analytical state. Across platforms, math-library differences can affect the last digits of unrounded Haversine distances and consequently the snapshot ID. Compare source keys, match assignments and measurements when checking another platform. The quality rule checks distance against the endpoint calculation within 0.000001 km. Execution times, run identifiers and local paths can differ between runs.
 
 ### Transformation rules
 
@@ -177,7 +206,7 @@ The loader checks the current quality metadata, recomputes the report identity a
 
 **Snapshot policy.** The star represents one complete accepted snapshot at a time. Before a state-changing load, the loader checks database integrity, fingerprints the quality tables and creates a verified online SQLite backup under `.local_backup/warehouse/`. The backup includes committed WAL data. The loader reserves the writer transaction while selecting the snapshot, upserts dimensions and facts by their stable source keys, and removes obsolete facts before obsolete dimension members. Retained source keys keep their surrogate keys. The warehouse snapshot reference commits with the star only after row-by-row reconciliation and both SQLite checks pass. Any failure rolls back the transaction. An identical rerun verifies the existing state and skips warehouse writes.
 
-The production rerun matched every date, place and fact attribute, including surrogate keys and relationships. SQLite returned `ok` for the integrity check and zero foreign-key violations. The baseline and final quality states both contained one snapshot and zero quarantine findings. Loading and verification use Python's built-in SQLite support (tested on SQLite 3.45.1).
+The Milestone 5 production rerun matched every date, place and fact attribute, including surrogate keys and relationships. SQLite returned `ok` for the integrity check and zero foreign-key violations. At that milestone the quality history contained one snapshot and zero quarantine findings. Loading and verification use Python's built-in SQLite support (tested on SQLite 3.45.1).
 
 ### Inspect the warehouse in DBeaver
 

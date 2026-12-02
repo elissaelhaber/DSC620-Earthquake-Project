@@ -119,7 +119,7 @@ def extract(session: requests.Session, output: Path = RAW_DIR) -> Path:
             "total_records": sum(s["total_records"] for s in sources),
             "populated_place_records": sum(s["populated_place_records"] for s in sources),
         }
-        (stage / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        (stage / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
         publish(stage, output)
     return output / "manifest.json"
 

@@ -12,6 +12,7 @@ import requests
 
 import run_pipeline as pipeline
 from src.load import sqlite_loader
+from src.transform import sqlite_staging
 
 DATES = ["--start-date", "2024-01-01", "--end-date", "2024-01-01"]
 
@@ -93,6 +94,44 @@ def test_fresh_full_and_repeated_offline_execution(project, monkeypatch):
         offline, _ = cli(project, "--reuse-raw")
         assert offline["mode"] == "reuse-raw" and offline["stages"]["warehouse"]["operation"] == "verified"
         assert database_state(project) == before and pipeline.protected_files(project, True) == raw
+
+
+def test_generated_snapshot_text_is_utf8_lf_and_repeatable(project):
+    first, _ = cli(project)
+    data = project / "data"
+    stage = data / "staging/milestone3"
+    quality = data / "staging/milestone4" / first["stages"]["quality"]["snapshot_id"]
+    paths = [p for p in stage.iterdir() if p.suffix != ".db"] + list(quality.iterdir())
+    paths.extend((data / "raw").rglob("manifest.json"))
+    original = {p: p.read_bytes() for p in paths}
+    for report in (first, cli(project, "--reuse-raw")[0]):
+        assert report["stages"]["quality"]["snapshot_id"] == quality.name
+        summary = (project / "logs" / report["run_id"] / "summary.json").read_bytes()
+        for body in [*original.values(), summary]:
+            assert body.decode("utf-8").endswith("\n")
+            assert b"\r" not in body and not body.startswith(b"\xef\xbb\xbf")
+    assert original == {p: p.read_bytes() for p in paths}
+
+
+def test_failed_sql_insert_keeps_published_snapshot_and_stops_pipeline(project, monkeypatch):
+    cli(project)
+    stage = project / "data/staging/milestone3"
+    before = {p.name: p.read_bytes() for p in stage.iterdir()}
+    warehouse = database_state(project)
+    real_rows = sqlite_staging.sql_rows
+
+    def duplicate_locator(lines):
+        for row in real_rows(lines):
+            yield row
+            yield row
+
+    monkeypatch.setattr(sqlite_staging, "sql_rows", duplicate_locator)
+    report, _ = cli(project, "--reuse-raw", code=1)
+    assert "UNIQUE constraint failed" in report["error"]
+    assert report["stages"]["transformation"]["status"] == "failed"
+    assert all(report["stages"][s]["status"] == "not_run" for s in ("quality", "warehouse"))
+    assert before == {p.name: p.read_bytes() for p in stage.iterdir()}
+    assert database_state(project) == warehouse
 
 
 @pytest.mark.parametrize(("target", "stage_name"), [("transform", "transformation"),

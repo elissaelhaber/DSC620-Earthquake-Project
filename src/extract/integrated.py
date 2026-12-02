@@ -1,6 +1,7 @@
 """Run or verify both production extractors. See --help for the three CLI modes."""
 
 import argparse
+import hashlib
 import json
 import logging
 import sys
@@ -17,7 +18,7 @@ END = date(2026, 12, 1)
 LOG = logging.getLogger(__name__)
 
 
-def run_sources(start: date, end: date, raw: Path, *, download: bool = False) -> dict:
+def run_sources(start: date, end: date, raw: Path, *, download: bool = False, fail_fast: bool = False) -> dict:
     """Return a unified result for both sources. By default read local snapshots only."""
     if end < start or end == date.max:
         raise ValueError("end date must be on or after start date and before 9999-12-31")
@@ -42,14 +43,19 @@ def run_sources(start: date, end: date, raw: Path, *, download: bool = False) ->
                         geonames.extract(session, raw / "geonames")
             phase = "verification"
             LOG.info("Verifying %s at %s", name, path)
+            manifest_bytes = path.read_bytes()
             verified = verify_usgs(path, start, end) if is_usgs else verify_geonames(path)
-            result.update(verified, status="passed")
+            if path.read_bytes() != manifest_bytes:
+                raise ValueError(f"Manifest changed during verification: {path}")
+            result.update(verified, status="passed", manifest_sha256=hashlib.sha256(manifest_bytes).hexdigest())
             LOG.info("%s passed (%d checksums)", name, verified["checksums_passed"])
         except Exception as exc:
             # At the source boundary, preserve the other source's independent result.
             result.update(status="failed", failed_phase=phase, error=f"{type(exc).__name__}: {exc}")
             LOG.error("%s %s failed: %s", name, phase, result["error"])
         sources[name] = result
+        if fail_fast and result["status"] == "failed":
+            break
     passed = all(source["status"] == "passed" for source in sources.values())
     return {"operation": "extract and verify" if download else "offline verification",
             "verified_at_utc": datetime.now(UTC).isoformat(), "status": "passed" if passed else "failed",

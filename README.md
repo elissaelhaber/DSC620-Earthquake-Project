@@ -13,17 +13,48 @@ How did earthquake activity in the Eastern Mediterranean from 2020 through 2026 
 
 Neither public source requires an API key for the planned use.
 
-## Planned pipeline
+## Run the complete pipeline
 
-1. Extract source data while preserving raw files and source metadata.
-2. Transform source-specific records into cleaned staging datasets.
-3. Validate records and quarantine failures with their reasons.
-4. Load an idempotent SQLite star schema with an earthquake fact table and dimensions.
-5. Present warehouse data in a Plotly Dash dashboard.
+From a fresh clone, open Windows PowerShell in the repository root. Create the Python 3.11 environment (tested with 3.11.9), install the pinned dependencies and run:
+
+```powershell
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe run_pipeline.py
+```
+
+The default **full** run downloads the USGS catalog for January 1, 2020 through December 1, 2026 inclusive and the LB, TR and CY GeoNames archives. It verifies both sources, builds staging and nearest-place matches, validates and quarantines rows, then loads and verifies the warehouse. The runner creates the output directories and database as needed. Full runs require internet access and can produce different results when the providers revise their data.
+
+To select another closed UTC date range, pass both dates. A full run refreshes the project’s GeoNames snapshot and publishes the warehouse for the selected period. Use a separate checkout for small live experiments when preserving a presentation warehouse.
+
+```powershell
+.\.venv\Scripts\python.exe run_pipeline.py --start-date 2020-01-01 --end-date 2026-12-01
+```
+
+For an **offline demonstration**, use the matching local USGS range directory and the local GeoNames production snapshot. This verifies the existing raw files, then executes the same transformation, quality and warehouse stages.
+
+```powershell
+.\.venv\Scripts\python.exe run_pipeline.py --reuse-raw --start-date 2020-01-01 --end-date 2026-12-01
+.\.venv\Scripts\python.exe -m src.load --verify-only
+.\.venv\Scripts\python.exe -m pytest
+```
+
+| Stage | Output | Verification |
+|---|---|---|
+| Extract and verify | `data/raw/usgs/<start>_<end>/` and `data/raw/geonames/` | Source counts, checksums, date windows, event IDs, ZIP integrity, country codes and populated-place counts. |
+| Transform and join | `data/staging/milestone3/` | Manifest hashes, profile, scope counts and one analytical row per earthquake. |
+| Quality | `data/staging/milestone4/<snapshot_id>/` and SQLite quality tables | Input profile hash, accepted parents, quarantine findings and row reconciliation. |
+| Load and verify | `data/warehouse/earthquakes.db` | Current quality snapshot, complete row projections against accepted inputs, unique keys, database integrity and foreign keys. |
+
+Each execution writes a unique `logs/pipeline-<UTC timestamp>-<suffix>/` directory containing `run.log` and `summary.json`. The directory name is the run identifier. The console prints the result and summary path. The JSON records mode, dates, timings, stage statuses, source manifests, profile and snapshot identifiers, counts and SQLite checks. A failed stage stops the run with a nonzero exit status. The log retains error details and later stages are marked `not_run`.
+
+Quality metadata and the warehouse load share a SQLite transaction in the integrated runner. If loading or final verification fails, the previous database selection and analytical rows remain intact. Completed raw and staging files may remain for diagnosis or a retry. Consumers select warehouse data through the committed snapshot metadata. Identical offline reruns may create fresh execution logs while retaining the same analytical rows and keys.
+
+Generated datasets, SQLite files, backups, run logs and the local virtual environment are intentionally excluded from Git. A fresh clone can build the sources with the full command. The dashboard is scheduled for a later milestone; its launch command will be documented when the Dash entry point exists. For now, use warehouse verification or the DBeaver queries below to inspect the completed run.
 
 ## Current status
 
-Milestone 1 established the proposal proof. Milestone 2 adds production USGS and GeoNames extraction, an integrated command, and offline verification. The production USGS snapshot covers January 1, 2020 through December 1, 2026 inclusive. GeoNames supplies whole-country snapshots for Lebanon, Turkey and Cyprus.
+Milestones 1–6 cover proposal evidence, extraction, transformation, quality validation, warehouse loading and end-to-end orchestration. The verified USGS snapshot covers January 1, 2020 through December 1, 2026 inclusive. GeoNames supplies whole-country snapshots for Lebanon, Turkey and Cyprus.
 
 The preliminary extraction proof has already produced:
 

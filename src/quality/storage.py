@@ -2,7 +2,7 @@
 
 import json
 import sqlite3
-from contextlib import closing
+from contextlib import closing, nullcontext
 from datetime import UTC, datetime
 from hashlib import file_digest
 from pathlib import Path
@@ -13,13 +13,19 @@ def checksum(path: Path) -> str:
         return file_digest(stream, "sha256").hexdigest()
 
 
-def publish(stage: Path, output: Path, database: Path, snapshot: str, failures: list) -> Path:
+def publish(stage: Path, output: Path, database: Path, snapshot: str, failures: list,
+            *, connection: sqlite3.Connection | None = None) -> Path:
     """Commit the current-snapshot pointer only after its immutable files are in place."""
     target = output / snapshot
     database.parent.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(database, isolation_level=None, timeout=30)) as db:
-        db.execute("PRAGMA foreign_keys=ON")
-        db.execute("BEGIN IMMEDIATE")
+    own_transaction = connection is None
+    manager = closing(sqlite3.connect(database, isolation_level=None, timeout=30)) if own_transaction else nullcontext(connection)
+    with manager as db:
+        if own_transaction:
+            db.execute("PRAGMA foreign_keys=ON")
+            db.execute("BEGIN IMMEDIATE")
+        elif not db.in_transaction:
+            raise ValueError("Quality publication requires an active pipeline transaction")
         moved = False
         try:
             db.execute("""CREATE TABLE IF NOT EXISTS quality_snapshots (
@@ -51,11 +57,13 @@ def publish(stage: Path, output: Path, database: Path, snapshot: str, failures: 
             else:
                 stage.rename(target)
                 moved = True
-            db.commit()
+            if own_transaction:
+                db.commit()
         except BaseException:
             if moved:
                 target.rename(stage)
-            db.rollback()
+            if own_transaction:
+                db.rollback()
             raise
     return target
 

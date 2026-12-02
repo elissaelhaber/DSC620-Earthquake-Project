@@ -81,12 +81,17 @@ def quality_state(db: sqlite3.Connection) -> dict:
     return {**counts, "sha256": digest.hexdigest()}
 
 
-def backup_database(database: Path, backups: Path, baseline: dict) -> Path:
+def backup_database(database: Path, backups: Path) -> Path | None:
     """Copy committed SQLite pages (including WAL) while the loader holds the writer reservation."""
     backups.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix=".backup-", dir=backups) as tmp:
         staged = Path(tmp) / "earthquakes.db"
         with closing(connect(database, "ro")) as source, closing(connect(staged, "rwc")) as target:
+            # The pipeline may have created quality metadata inside its still-open
+            # transaction. Back up the previously committed database if it exists.
+            if not source.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone():
+                return None
+            baseline = quality_state(source)
             source.backup(target)
             check_health(target)
             if quality_state(target) != baseline:
@@ -155,29 +160,40 @@ def verify(db: sqlite3.Connection, data: Snapshot) -> dict:
             "accepted_earthquakes": data.accepted_events, "integrity_check": "ok", "foreign_key_check": []}
 
 
-def run_load(project: Path, *, verify_only: bool = False) -> dict:
-    """Select one current quality snapshot, then validate or load it within one transaction."""
+def load_current(db: sqlite3.Connection, project: Path, *, verify_only: bool = False,
+                 expected_snapshot: str | None = None) -> dict:
+    """Load and verify inside the caller's transaction, optionally pinning the quality selection."""
+    if not db.in_transaction:
+        raise ValueError("An active warehouse transaction is required")
     database = project / "data/warehouse/earthquakes.db"
-    with closing(connect(database, "ro" if verify_only else "rw")) as db:
-        with db:
-            db.execute("BEGIN" if verify_only else "BEGIN IMMEDIATE")
-            check_health(db)
-            baseline = quality_state(db)
-            current = db.execute("SELECT snapshot_id FROM quality_snapshots WHERE is_current=1").fetchall()
-            if len(current) != 1:
-                raise ValueError(f"Expected one current quality snapshot, found {len(current)}")
-            snapshot_id = current[0][0]
-            data = read_snapshot(project / "data/staging/milestone4", snapshot_id)
-            receipt = db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='warehouse_snapshot'").fetchone()
-            already_loaded = receipt and db.execute("SELECT snapshot_id FROM warehouse_snapshot WHERE singleton=1").fetchone() == (snapshot_id,)
-            backup = None
-            if not verify_only and not already_loaded:
-                backup = backup_database(database, project / ".local_backup/warehouse", baseline)
-                LOG.info("Verified pre-load backup: %s", backup)
-                load_rows(db, data)
-            result = verify(db, data)
-            if quality_state(db) != baseline:
-                raise ValueError("Quality schema or rows changed during warehouse loading")
+    check_health(db)
+    baseline = quality_state(db)
+    current = db.execute("SELECT snapshot_id FROM quality_snapshots WHERE is_current=1").fetchall()
+    if len(current) != 1:
+        raise ValueError(f"Expected one current quality snapshot, found {len(current)}")
+    snapshot_id = current[0][0]
+    if expected_snapshot is not None and expected_snapshot != snapshot_id:
+        raise ValueError("Current quality snapshot differs from the pipeline's validated snapshot")
+    data = read_snapshot(project / "data/staging/milestone4", snapshot_id)
+    receipt = db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='warehouse_snapshot'").fetchone()
+    already_loaded = receipt and db.execute("SELECT snapshot_id FROM warehouse_snapshot WHERE singleton=1").fetchone() == (snapshot_id,)
+    backup = None
+    if not verify_only and not already_loaded:
+        backup = backup_database(database, project / ".local_backup/warehouse")
+        if backup:
+            LOG.info("Verified pre-load backup: %s", backup)
+        load_rows(db, data)
+    result = verify(db, data)
+    if quality_state(db) != baseline:
+        raise ValueError("Quality schema or rows changed during warehouse loading")
     return {**result, "snapshot_id": snapshot_id, "quality_baseline": baseline,
             "operation": "verified" if verify_only or already_loaded else "loaded",
             "backup": str(backup) if backup else None}
+
+
+def run_load(project: Path, *, verify_only: bool = False) -> dict:
+    """Select one current quality snapshot, then validate or load it within one transaction."""
+    database = project / "data/warehouse/earthquakes.db"
+    with closing(connect(database, "ro" if verify_only else "rw")) as db, db:
+        db.execute("BEGIN" if verify_only else "BEGIN IMMEDIATE")
+        return load_current(db, project, verify_only=verify_only)

@@ -3,6 +3,7 @@
 import hashlib
 import json
 import math
+import sqlite3
 from collections import Counter
 from datetime import date
 from pathlib import Path
@@ -178,7 +179,7 @@ def summary_text(report: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-def run_quality(data: Path) -> Path:
+def run_quality(data: Path, *, connection: sqlite3.Connection | None = None) -> Path:
     """Build in temporary storage, check for concurrent input changes, then publish."""
     source = data / "staging/milestone3"
     output = data / "staging/milestone4"
@@ -201,4 +202,4 @@ def run_quality(data: Path) -> Path:
         (stage / "summary.md").write_text(summary_text(report), encoding="utf-8")
         if any(checksum(source / name) != digest for name, digest in hashes.items()):
             raise ValueError("Milestone 3 inputs changed during validation")
-        return publish(stage, output, data / "warehouse/earthquakes.db", snapshot, failures)
+        return publish(stage, output, data / "warehouse/earthquakes.db", snapshot, failures, connection=connection)

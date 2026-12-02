@@ -42,6 +42,44 @@ The existing local virtual environment uses Python 3.11.9. Activate it on Window
 
 The extractors use the existing `requests==2.34.2` installation and its urllib3 dependency.
 
+## Milestone 3 profile, staging and nearest-place join
+
+From the project root, run the offline transformation and test suite with Python 3.11.9:
+
+```powershell
+.\.venv\Scripts\python.exe -m src.transform --start-date 2020-01-01 --end-date 2026-12-01
+.\.venv\Scripts\python.exe -m pytest
+```
+
+The dates select one complete production USGS snapshot. The transformer reads the three country ZIPs from the GeoNames production manifest. It checks the manifest-listed file hashes and reconciles input counts before publishing the full output directory at `data/staging/milestone3/`. A rerun replaces that directory as a unit. The Python standard library supplies the parser, profiler, and geographic index.
+
+| Output | Contents |
+|---|---|
+| `earthquakes.jsonl` | One typed row per source feature, including invalid and duplicate rows. |
+| `populated_places.jsonl` | One typed row per class-P record, including flagged candidates. |
+| `earthquake_nearest_places.jsonl` | One row per earthquake with its attributes, match status, nearest ID, country, name and distance in km. |
+| `source_issues.jsonl` | Source rows with a blocking issue or an advisory warning, including out-of-scope geographic rows with independent quality issues. |
+| `profile.md` and `profile.json` | Readable findings and machine-readable counts, distributions, input manifest hashes and join reconciliation. |
+
+### Transformation rules
+
+| Rule | Implementation and reason |
+|---|---|
+| Study cohort | An eligible event has type `earthquake`, magnitude ≥ 4.0, latitude 32–43° N and longitude 27–43° E, with endpoints included. These reproduce the proposal's extraction rectangle. Candidate places can be anywhere in the three selected countries, including outside the rectangle. |
+| Time | Interpret integer Unix milliseconds in UTC. Derive the calendar date and year from the UTC instant and check the inclusive study dates. This avoids local-time shifts at midnight. |
+| Typed staging | JSON Lines stores numeric measurements as numbers, GeoNames IDs and population as integers, and USGS IDs as strings. Times use UTC ISO 8601 with milliseconds and dates use YYYY-MM-DD. Unparseable or absent measurements become JSON null. Finite parsed out-of-range values remain visible with flags. |
+| Required earthquake fields | ID, timestamp, magnitude, depth, both coordinates, event type and valid feature/point structure determine eligibility. A missing place description or negative depth gets an advisory warning. Depth is relative to the source reference level and is preserved. Source descriptions do not determine a match. |
+| Place scope | The official feature class `P` selects populated-place candidates. Other recognized classes contribute to explicit out-of-scope counts. Unknown classes have their own count and flag. Neither an administrative area nor a building becomes a place candidate based on its name. |
+| Place quality | Require a positive integer ID, nonblank name, country matching the ZIP, feature code, usable coordinates and well-formed source row. Coordinates must be finite with latitude in [−90, 90] and longitude in [−180, 180]. Malformed UTF-8, field counts, feature codes and invalid numeric values are flagged. Unexpected optional elevation, DEM and modification-date formats receive warnings. |
+| Population | Preserve positive and zero integers and label them separately. A reported zero does not establish that a settlement is uninhabited. A blank becomes null with status `missing`; it remains eligible because population is optional for spatial matching. Negative integers are retained and flagged. Malformed population text becomes null with status `invalid`. Both cases block matching. No population threshold or imputation is applied. |
+| Duplicate IDs | Flag every occurrence, including the first. Check USGS IDs across all selected event files and numeric GeoNames IDs across all classes and countries. This prevents an arbitrary source row from winning a match. |
+| Audit trail | Every projected row carries a raw-relative `source_file` and a one-based `source_row`: feature position for GeoJSON or line number in the ZIP's country text member. These locate the original values. Blocking flags are listed in `issues`; advisory `warnings` leave the row eligible. The issue listing is available for Milestone 4 review. |
+| Surface distance | Calculate Haversine great-circle distance using the earthquake's epicenter, the place coordinates and mean Earth radius 6,371.0088 km. Distance uses latitude and longitude only. No maximum distance is imposed. |
+| Nearest candidate | Search eligible places in one-degree groups. For each group, center distance minus the group's maximum radius is a lower bound by the triangle inequality. Search groups in that order and stop when the rest cannot improve the best distance. Equal computed distances select the smallest numeric GeoNames ID. The result is limited to the three country datasets; a settlement elsewhere may be closer. |
+| Join cardinality | Preserve each earthquake source row exactly once, in source order. Invalid earthquakes and events with no eligible candidates retain null match fields and an explicit reason. Several earthquakes may share a nearest place. Matched plus unmatched must equal the staged earthquake count. |
+
+The profile summarizes finite parsed measurements using minimum, quartiles, median, mean, 95th percentile and maximum. Percentiles use linear interpolation. Distance statistics include matched rows only.
+
 ## Integrated extraction and verification
 
 From the project root with the virtual environment active, verify the saved production snapshots and print a JSON summary. This command reads the two source manifests and their files. It makes no network requests and writes no reports or logs.
@@ -108,7 +146,7 @@ The original proof script is now located at `src/extract/proposal_proof.py`. Its
 ```text
 data/raw/        Original source downloads and extraction manifest
 data/proof/      Preserved evidence samples
-data/staging/    Future cleaned intermediate outputs
+data/staging/    Milestone 3 typed staging, nearest-place matches and profiles
 data/quarantine/ Future invalid records and rejection reasons
 data/warehouse/  Future SQLite warehouse database
 src/             Extractors and packages for later pipeline stages

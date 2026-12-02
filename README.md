@@ -80,6 +80,106 @@ The dates select one complete production USGS snapshot. The transformer reads th
 
 The profile summarizes finite parsed measurements using minimum, quartiles, median, mean, 95th percentile and maximum. Percentiles use linear interpolation. Distance statistics include matched rows only.
 
+## Milestone 4 quality checks and SQLite quarantine
+
+Run the quality stage from the project root against an existing Milestone 3 snapshot. It reads the three staged datasets, the source-issues file, the profile and its two pinned production manifests. The command prints the path to the published quality report.
+
+```powershell
+.\.venv\Scripts\python.exe -m src.quality
+.\.venv\Scripts\python.exe -m pytest
+```
+
+| Dataset | Blocking checks and purpose |
+|---|---|
+| Earthquakes | Require a unique nonblank event ID, earthquake type, UTC timestamp in the inclusive extraction period, and a matching calendar date. Require finite magnitude ≥ 4.0 and coordinates within both geographic and study bounds (32–43° N, 27–43° E). These checks preserve the study cohort. A supplied depth must be finite and nonnegative. Absent depth alone is allowed at this stage. |
+| Populated places | Require a unique positive integer GeoNames ID, a nonblank name, LB/TR/CY country code, class P, candidate scope and finite coordinates within global bounds. A supplied population must be a nonnegative integer and agree with its staged status. Both zero and missing population are allowed. |
+| Analytical matches | Require at most one row per event ID, a matched status and keys present in both accepted parent datasets. Check that copied earthquake attributes and place labels agree with those parents. Require finite nonnegative distance and agreement with the endpoint Haversine calculation within 0.000001 km for numerical precision. An invalidated relationship goes to quarantine with its reasons. |
+| Reconciliation | Check counts against the source manifests identified by the Milestone 3 profile, including the candidate/other/undetermined partition per country. Check analytical coverage against physical earthquake source rows so a missing event cannot hide behind an equal total. An inconsistent snapshot fails publication. |
+
+Each physical staging row goes to either its accepted dataset or quarantine. Duplicate keys reject every occurrence. Applicable Milestone 3 blocking flags carry forward, including flags for invalid source text that became null during parsing. Missing depth alone is treated as optional. Other known GeoNames feature classes contribute to scope-exclusion counts. Their source issues are recorded as advisories. A record with undetermined feature class is accounted for separately and sent to quarantine.
+
+**Verified production results, January 1, 2020 through December 1, 2026.** All 1,414 earthquake rows, 59,622 candidate rows and 1,414 analytical rows passed. All events matched, with zero orphan relationships and zero quarantined records. The 134,863 GeoNames source rows reconciled to 59,622 candidates and 75,241 scope exclusions.
+
+| Review warning | Verified occurrences | Interpretation |
+|---|---:|---|
+| Reported zero population | 47,252 | One advisory per candidate. Zero alone cannot establish that a settlement is uninhabited. The other 12,370 candidates reported positive population. |
+| Nearest-place distance ≥ 100 km | 96 | Review geographic coverage of the three country datasets. The threshold leaves the match eligible. |
+| Missing feature code outside scope | 2 | Hipodrom in Turkey and Paphos in Cyprus have known non-P classes. Their locators are in the warning log. |
+| Concentration at exactly 10 km depth | 1 | One dataset-level advisory when at least half of measured nonnegative depths equal 10 km. Here 859 of 1,414 did. All 859 remain eligible. |
+
+The two review thresholds are project choices. The warning total is **47,351 occurrences**, including the single distribution-level observation. The report retains both the number of rejected records and the number of blocking rule findings.
+
+### Outputs for warehouse loading
+
+The directory `data/staging/milestone4/<snapshot_id>/` contains `accepted_earthquakes.jsonl`, `accepted_populated_places.jsonl`, `accepted_earthquake_nearest_places.jsonl`, `warnings.jsonl`, `quality_report.json` and `summary.md`. The JSON report records the period, input and accepted-file checksums, per-country scope counts, acceptance and quarantine counts, match counts, review thresholds and warning totals. Each detailed warning points to its dataset and physical staging line, or to a dataset-level observation.
+
+In `data/warehouse/earthquakes.db`, `quality_quarantine` stores the snapshot, dataset, physical staging line, source record ID and locator, rule ID, rejection reason, staged JSON and UTC validation timestamp. Multiple rule findings share the same record locator and count as one rejected row. `quality_snapshots` records the first successful validation time and identifies the current published snapshot:
+
+```sql
+SELECT snapshot_id, validated_at_utc
+FROM quality_snapshots
+WHERE is_current = 1;
+```
+
+The stage prepares complete files in a temporary directory, then publishes the snapshot selection and quarantine findings in a single SQLite transaction. Consumers use the ID returned by this query to locate the accepted files and filter quarantine findings. Revalidating identical inputs checks the files again and reuses their snapshot ID and timestamp. Earlier published snapshots remain available for audit.
+
+## Milestone 5 SQLite warehouse
+
+Run the loader from the project root with the virtual environment active. Verification-only opens the database read-only and compares the stored rows with the accepted files.
+
+```powershell
+python -m src.load
+python -m src.load --verify-only
+python -m pytest
+```
+
+**Fact grain:** one row per unique USGS event with an accepted analytical match. Each fact references exactly one UTC calendar date and one nearest accepted GeoNames place. A date or a populated place can be referenced by many earthquakes.
+
+| Table | Keys and contents | Verified rows |
+|---|---|---:|
+| `dim_date` | Integer `date_key` (YYYYMMDD) is the primary key. Unique UTC dates from accepted earthquakes carry year, quarter, month, month name and day. | 686 |
+| `dim_populated_place` | Integer `place_key` is the primary key. Unique `geoname_id` identifies the source place. Includes name, country, coordinates, population and feature code, including places with no matching fact. | 59,622 |
+| `fact_earthquake` | Integer `earthquake_key` is the primary key. Unique `event_id` identifies the source event. Indexed foreign keys reference `dim_date.date_key` and `dim_populated_place.place_key`. Measures and description come from the accepted event and match. | 1,414 |
+| `warehouse_snapshot` | A single metadata row references the quality snapshot successfully loaded into the star. | 1 |
+
+The loader checks the current quality metadata, recomputes the report identity and verifies all three accepted JSONL checksums and counts. Duplicate source keys, missing parents, empty datasets and inconsistent matches fail the load. All 1,414 current events have accepted matches. A future accepted event without an accepted analytical match can contribute a calendar date but cannot produce a fact. Distances describe matches within the Lebanon, Turkey and Cyprus datasets. All 47,252 reported zero populations are preserved.
+
+**Snapshot policy.** The star represents one complete accepted snapshot at a time. Before a state-changing load, the loader checks database integrity, fingerprints the quality tables and creates a verified online SQLite backup under `.local_backup/warehouse/`. The backup includes committed WAL data. The loader reserves the writer transaction while selecting the snapshot, upserts dimensions and facts by their stable source keys, and removes obsolete facts before obsolete dimension members. Retained source keys keep their surrogate keys. The warehouse snapshot reference commits with the star only after row-by-row reconciliation and both SQLite checks pass. Any failure rolls back the transaction. An identical rerun verifies the existing state and skips warehouse writes.
+
+The production rerun matched every date, place and fact attribute, including surrogate keys and relationships. SQLite returned `ok` for the integrity check and zero foreign-key violations. The baseline and final quality states both contained one snapshot and zero quarantine findings. Loading and verification use Python's built-in SQLite support (tested on SQLite 3.45.1).
+
+### Inspect the warehouse in DBeaver
+
+Refresh the **Tables** node for the existing `data/warehouse/earthquakes.db` connection after loading. If the old schema is still displayed, reconnect to the same file. Finish any open write transaction before starting the loader.
+
+```sql
+-- Warehouse counts and distinct business keys
+SELECT 'dim_date' AS table_name, COUNT(*) AS rows FROM dim_date
+UNION ALL SELECT 'dim_populated_place', COUNT(*) FROM dim_populated_place
+UNION ALL SELECT 'fact_earthquake', COUNT(*) FROM fact_earthquake;
+
+SELECT COUNT(DISTINCT event_id) AS unique_events FROM fact_earthquake;
+SELECT COUNT(DISTINCT geoname_id) AS unique_places FROM dim_populated_place;
+
+-- Earthquake counts by UTC calendar year
+SELECT d.year, COUNT(*) AS earthquakes
+FROM fact_earthquake f JOIN dim_date d ON d.date_key = f.date_key
+GROUP BY d.year ORDER BY d.year;
+
+-- Strongest events and the nearest accepted populated place
+SELECT f.event_id, f.event_time_utc, f.magnitude, p.place_name, p.country_code,
+       f.distance_to_nearest_place_km
+FROM fact_earthquake f
+JOIN dim_populated_place p ON p.place_key = f.nearest_place_key
+ORDER BY f.magnitude DESC, f.event_id LIMIT 10;
+
+-- A healthy database returns 'ok', followed by zero violation rows.
+PRAGMA integrity_check;
+PRAGMA foreign_key_check;
+SELECT name FROM sqlite_schema WHERE type = 'table' AND name = 'quality_quarantine';
+SELECT COUNT(*) AS quarantine_findings FROM quality_quarantine;
+```
+
 ## Integrated extraction and verification
 
 From the project root with the virtual environment active, verify the saved production snapshots and print a JSON summary. This command reads the two source manifests and their files. It makes no network requests and writes no reports or logs.
@@ -146,11 +246,10 @@ The original proof script is now located at `src/extract/proposal_proof.py`. Its
 ```text
 data/raw/        Original source downloads and extraction manifest
 data/proof/      Preserved evidence samples
-data/staging/    Milestone 3 typed staging, nearest-place matches and profiles
-data/quarantine/ Future invalid records and rejection reasons
-data/warehouse/  Future SQLite warehouse database
+data/staging/    Milestone 3 staging and Milestone 4 validated snapshot directories
+data/warehouse/  SQLite star schema, quality quarantine and snapshot metadata
 src/             Extractors and packages for later pipeline stages
-tests/           Offline extraction and integration tests collected by pytest
+tests/           Offline extraction, transformation, quality and warehouse tests
 logs/            Per-run extraction logs and unified JSON summaries
 dashboard/       Future Plotly Dash application
 docs/            Project documentation and proposal files

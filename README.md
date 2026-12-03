@@ -4,7 +4,7 @@ Individual DSC 620 Data Engineering course project examining earthquake activity
 
 ## Research question
 
-How did earthquake activity in the Eastern Mediterranean from 2020 through 2026 vary over time and geography, and which populated places were closest to recorded events?
+How have the frequency and geographic distribution of earthquakes of magnitude 4.0 or greater changed in the Eastern Mediterranean from 2020 to 2026, and which populated places in Lebanon, Turkey and Cyprus are closest to their epicenters?
 
 ## Data sources
 
@@ -50,7 +50,42 @@ Each execution writes a unique `logs/pipeline-<UTC timestamp>-<suffix>/` directo
 
 Quality metadata and the warehouse load share a SQLite transaction in the integrated runner. If loading or final verification fails, the previous database selection and analytical rows remain intact. Completed raw and staging files may remain for diagnosis or a retry. Consumers select warehouse data through the committed snapshot metadata. Identical offline reruns may create fresh execution logs while retaining the same analytical rows and keys.
 
-Generated datasets, SQLite files, backups, run logs and the local virtual environment are intentionally excluded from Git. A fresh clone can build the sources with the full command. The dashboard is scheduled for a later milestone; its launch command will be documented when the Dash entry point exists. For now, use warehouse verification or the DBeaver queries below to inspect the completed run.
+Generated datasets, SQLite files, backups, run logs and the local virtual environment are intentionally excluded from Git. A fresh clone can build the warehouse with the full command above. The dashboard uses the committed local warehouse.
+
+## Milestone 7 dashboard
+
+From the project root, install the pinned dependencies in the Python 3.11 environment and start the application. These commands work in Windows CMD and PowerShell.
+
+```bat
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe dashboard/app.py
+```
+
+Open the [local earthquake explorer](http://127.0.0.1:8050/). Press Ctrl+C in the terminal to stop the server. Install packages before an offline demonstration. The application serves its scripts, styles and map locally.
+
+![Running earthquake explorer showing the monthly frequency spike, epicenters, magnitude distribution and event records](docs/screenshots/earthquake-explorer.png)
+
+Select a UTC year, minimum magnitude and country of the **nearest matched populated place**. The three filters update the event count, maximum and average magnitude, matched count, all charts and the event table together. **Reset filters** also clears the table search.
+
+| View | How to read it |
+|---|---|
+| Monthly earthquake frequency | Each bar counts events in one UTC month, including zero-count months. Hover to inspect a count. February 2023 had the highest count in this snapshot, with 469 of the 1,414 events. December 2026 covers December 1 only. |
+| Earthquake epicenters | Points use the stored epicenter coordinates. Color and size show magnitude. Hover for UTC time, depth, nearest place, its country and surface distance. Boundaries come from a locally bundled public-domain subset of Natural Earth 1:50m Admin 0, version 5.1.1. [Map source](https://www.naturalearthdata.com/downloads/50m-cultural-vectors/50m-admin-0-countries-2/) |
+| Magnitude distribution | Bars count events in half-magnitude intervals. For example, the first bin includes 4.0 and ends just below 4.5. |
+| Earthquake records | Rows initially show the newest event first. Click a heading to sort, use the page controls to browse, or search for a place, country or USGS event ID. Search narrows the table alone. Depth and distance are displayed to two decimals. |
+
+**Warehouse dependency.** Each filter update opens `data/warehouse/earthquakes.db` with SQLite `mode=ro`, checks the current quality and warehouse receipts, and joins the fact table to both dimensions in one read transaction. Connections close after reading. Events are read fresh on each filter change or browser refresh. The dashboard caches only the bundled map geometry. If the database is missing or the receipts disagree, the page displays setup instructions.
+
+**Time coverage.** The warehouse records event dates and a snapshot ID. For the verified production receipts, the dashboard uses the documented January 1, 2020–December 1, 2026 observation window, including the final month with zero events. For an unfamiliar receipt, it labels the first and last stored event dates and fills only the intervening months. The partial 2026 count needs a comparable observation window for year-to-year comparisons.
+
+**Geographic interpretation.** The fixed USGS rectangle spans 32–43° N and 27–43° E, with minimum magnitude 4.0. Matches use eligible GeoNames candidates in Lebanon, Turkey and Cyprus. An epicenter may be offshore or across a border from its matched place, and a settlement outside these three datasets may be closer. Reported zero population does not establish that a place is uninhabited. Proximity alone cannot establish damage, exposure or seismic risk. The results describe the stored snapshot and may differ from later source revisions.
+
+Run the dashboard tests against temporary synthetic warehouses, or run the full project suite.
+
+```bat
+.\.venv\Scripts\python.exe -m pytest tests/test_dashboard.py
+.\.venv\Scripts\python.exe -m pytest
+```
 
 ## Current status
 
@@ -311,6 +346,6 @@ data/warehouse/  SQLite star schema, quality quarantine and snapshot metadata
 src/             Extractors and packages for later pipeline stages
 tests/           Offline extraction, transformation, quality and warehouse tests
 logs/            Per-run extraction logs and unified JSON summaries
-dashboard/       Future Plotly Dash application
+dashboard/       Read-only Plotly Dash explorer and local map geometry
 docs/            Project documentation and proposal files
 ```

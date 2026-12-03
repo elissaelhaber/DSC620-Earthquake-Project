@@ -92,7 +92,11 @@ def layout():
                 html.Div([html.H3("Interpretation"), html.P("A reported population of zero can occur in inhabited places. "
                          "Proximity alone does not establish damage, exposure or seismic risk. The stored USGS and GeoNames "
                          "snapshot may differ from later source revisions.")]),
-            ], className="notes"), html.P("Map boundaries: Natural Earth, 1:50m, public domain.", className="caption")],
+            ], className="notes"), html.P([
+                "Populated places from ", html.A("GeoNames", href="https://www.geonames.org/export/"),
+                " (", html.A("CC BY 4.0", href="https://creativecommons.org/licenses/by/4.0/"),
+                "). Map boundaries from Natural Earth (1:50m, public domain)."
+            ], className="caption")],
                          id="method", className="method")
         ])
     ])

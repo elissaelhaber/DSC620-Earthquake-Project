@@ -8,10 +8,11 @@ How have the frequency and geographic distribution of earthquakes of magnitude 4
 
 ## Data sources
 
-- [USGS Earthquake Catalog](https://earthquake.usgs.gov/fdsnws/event/1/) REST API, returned as GeoJSON.
-- [GeoNames geographical data](https://download.geonames.org/export/dump/) downloaded as ZIP/TXT files. The original proposal proof sampled Lebanon alone. Production uses the whole-country archives for Lebanon (`LB`), Turkey (`TR`) and Cyprus (`CY`).
+- **USGS** provides the earthquake catalog records, retrieved as GeoJSON through the [USGS Earthquake Catalog API](https://earthquake.usgs.gov/fdsnws/event/1/).
+- **GeoNames** provides the populated-place data under the **Creative Commons Attribution 4.0 International** license. The project selects populated places from the country ZIP files for Lebanon (`LB`), Turkey (`TR`) and Cyprus (`CY`) and matches them to earthquake epicenters. [GeoNames gazetteer extracts](https://www.geonames.org/export/) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+- **Natural Earth** provides the public-domain country boundaries used in the dashboard’s offline map, from the 1:50m Admin 0 Countries dataset, version 5.1.1. [Map data](https://www.naturalearthdata.com/downloads/50m-cultural-vectors/50m-admin-0-countries-2/) · [Terms of use](https://www.naturalearthdata.com/about/terms-of-use/)
 
-Both public sources allow the project's extraction without an API key. The pipeline requires no project environment variables or `.env` file. The source URLs and production country list are constants in the extractors. The runner accepts the date range and offline mode as command-line options.
+The USGS and GeoNames extractors run without an API key. The pipeline requires no project environment variables or `.env` file. The source URLs and production country list are constants in the extractors. The runner accepts the date range and offline mode as command-line options.
 
 ## Run the complete pipeline
 
@@ -25,7 +26,7 @@ py -3.11 -m venv .venv
 
 The default **full** run downloads the USGS catalog for January 1, 2020 through December 1, 2026 inclusive and the LB, TR and CY GeoNames archives. It verifies both sources, builds staging and nearest-place matches, validates and quarantines rows, then loads and verifies the warehouse. The runner creates the output directories and database as needed. Full runs require internet access and can produce different results when the providers revise their data.
 
-To select another closed UTC date range, pass both dates. A full run refreshes the project’s GeoNames snapshot and publishes the warehouse for the selected period. Use a separate checkout for small live experiments when preserving a presentation warehouse.
+To specify the production period explicitly, pass both dates as shown below. For another closed UTC range, change those dates. A full run refreshes the project’s GeoNames snapshot and publishes the warehouse for the selected period. Use a separate checkout for small live experiments when preserving a presentation warehouse.
 
 ```powershell
 .\.venv\Scripts\python.exe run_pipeline.py --start-date 2020-01-01 --end-date 2026-12-01
@@ -69,7 +70,9 @@ python -m pytest
 python -m pytest -q -s tests/test_pipeline.py::test_ci_smoke
 ```
 
-After pushing, open **Actions → Earthquake Explorer CI**, select the **push** run for your commit SHA, then open **Tests and pipeline smoke**. Expand **Run complete pytest suite** for the test total and **Run small end-to-end pipeline smoke test** for source counts, quality dispositions, warehouse checks and idempotency. A failing check marks the step and job red and exposes the pytest failure in its log. For bonus verification, confirm both steps and the run are green, then save the run URL, commit SHA and downloaded run logs.
+**Verified run.** Earthquake Explorer CI succeeded for commit `e4abf25` on GitHub-hosted Ubuntu with Python 3.11. The complete pytest suite passed all 121 tests. The dedicated end-to-end smoke step passed its one test, covering extraction, transformation, quality validation, quarantine, warehouse loading and idempotency. [Workflow run 47151458273](https://github.com/elissaelhaber/DSC620-Earthquake-Project/actions/runs/47151458273) · [Pytest screenshot](docs/screenshots/github-actions-pytest.png) · [Smoke-test screenshot](docs/screenshots/github-actions-smoke-test.png)
+
+For later pushes, open **Actions → Earthquake Explorer CI**, select the run for your commit, then open **Tests and pipeline smoke**. Expand either test step to inspect its log. A failing check marks the step and job red.
 
 ## Milestone 7 dashboard
 
@@ -89,7 +92,7 @@ Select a UTC year, minimum magnitude and country of the **nearest matched popula
 | View | How to read it |
 |---|---|
 | Monthly earthquake frequency | Each bar counts events in one UTC month, including zero-count months. Hover to inspect a count. February 2023 had the highest count in this snapshot, with 469 of the 1,414 events. December 2026 covers December 1 only. |
-| Earthquake epicenters | Points use the stored epicenter coordinates. Color and size show magnitude. Hover for UTC time, depth, nearest place, its country and surface distance. Boundaries come from a locally bundled public-domain subset of Natural Earth 1:50m Admin 0, version 5.1.1. [Map source](https://www.naturalearthdata.com/downloads/50m-cultural-vectors/50m-admin-0-countries-2/) |
+| Earthquake epicenters | Points use the stored epicenter coordinates. Color and size show magnitude. Hover for UTC time, depth, nearest place, its country and surface distance. |
 | Magnitude distribution | Bars count events in half-magnitude intervals. For example, the first bin includes 4.0 and ends just below 4.5. |
 | Earthquake records | Rows initially show the newest event first. Click a heading to sort, use the page controls to browse, or search for a place, country or USGS event ID. Search narrows the table alone. Depth and distance are displayed to two decimals. |
 
@@ -108,11 +111,11 @@ Run the dashboard tests against temporary synthetic warehouses, or run the full 
 
 ## Current status
 
-Milestones 1–6 cover proposal evidence, extraction, transformation, quality validation, warehouse loading and end-to-end orchestration. The verified USGS snapshot covers January 1, 2020 through December 1, 2026 inclusive. GeoNames supplies whole-country snapshots for Lebanon, Turkey and Cyprus.
+Milestones 1–8 are complete, including the dashboard and GitHub Actions CI. The verified production USGS snapshot covers January 1, 2020 through December 1, 2026 inclusive (UTC), so 2026 is a partial observation year. The production GeoNames snapshots cover Lebanon, Turkey and Cyprus.
 
 Milestone 6.5 added relational staging and standardized generated text. In two verified Windows runs with `--reuse-raw`, the first LF build advanced the quality snapshot from `6f15a3e836fd…` to `491b804d2083…`. The second reused that ID. Both matched the pre-change warehouse rows and keys exactly, with 1,414 facts, 59,622 places and 686 dates.
 
-The preliminary extraction proof has already produced:
+The original proposal used a USGS query with `starttime=2024-01-01`, `endtime=2026-11-10` and a 200-event limit. Its GeoNames sample covered Lebanon alone. The preserved proposal evidence includes:
 
 - 200 USGS earthquake records in `data/raw/usgs_earthquakes.geojson`.
 - 3,723 GeoNames Lebanon populated-place records in `data/raw/geonames_LB.zip`.
@@ -182,7 +185,7 @@ Identical inputs on the same platform reproduce the analytical state. Across pla
 | Study cohort | An eligible event has type `earthquake`, magnitude ≥ 4.0, latitude 32–43° N and longitude 27–43° E, with endpoints included. These reproduce the proposal's extraction rectangle. Candidate places can be anywhere in the three selected countries, including outside the rectangle. |
 | Time | Interpret integer Unix milliseconds in UTC. Derive the calendar date and year from the UTC instant and check the inclusive study dates. This avoids local-time shifts at midnight. |
 | Typed staging | JSON Lines stores numeric measurements as numbers, GeoNames IDs and population as integers, and USGS IDs as strings. Times use UTC ISO 8601 with milliseconds and dates use YYYY-MM-DD. Unparseable or absent measurements become JSON null. Finite parsed out-of-range values remain visible with flags. |
-| Required earthquake fields | ID, timestamp, magnitude, depth, both coordinates, event type and valid feature/point structure determine eligibility. A missing place description or negative depth gets an advisory warning. Depth is relative to the source reference level and is preserved. Source descriptions do not determine a match. |
+| Required earthquake fields | ID, timestamp, magnitude, depth, both coordinates, event type and valid feature/point structure determine eligibility. A missing place description receives an advisory warning. Milestone 3 preserves depth relative to the source reference level and flags negative values during staging. In Milestone 4, a negative depth fails the nonnegative-depth rule, so both the rejected earthquake and its dependent earthquake-to-place match are quarantined. Milestone 5 loads only accepted analytical records. Source descriptions do not determine a match. |
 | Place scope | The official feature class `P` selects populated-place candidates. Other recognized classes contribute to explicit out-of-scope counts. Unknown classes have their own count and flag. Neither an administrative area nor a building becomes a place candidate based on its name. |
 | Place quality | Require a positive integer ID, nonblank name, country matching the ZIP, feature code, usable coordinates and well-formed source row. Coordinates must be finite with latitude in [−90, 90] and longitude in [−180, 180]. Malformed UTF-8, field counts, feature codes and invalid numeric values are flagged. Unexpected optional elevation, DEM and modification-date formats receive warnings. |
 | Population | Preserve positive and zero integers and label them separately. A reported zero does not establish that a settlement is uninhabited. A blank becomes null with status `missing`; it remains eligible because population is optional for spatial matching. Negative integers are retained and flagged. Malformed population text becomes null with status `invalid`. Both cases block matching. No population threshold or imputation is applied. |
@@ -324,17 +327,17 @@ python -m pytest
 
 ## Production USGS extraction
 
-Run these commands from the project root. The first previews the monthly windows offline. The second downloads a small sample across a month boundary.
+For the complete production run, use `run_pipeline.py` as shown above. These stand-alone USGS commands illustrate two extractor operations. The first previews the production windows offline. The second is a historical example of a two-day download across a month boundary.
 
 ```powershell
-.\.venv\Scripts\python.exe -m src.extract.usgs --start-date 2020-01-01 --end-date 2026-12-02 --dry-run
+.\.venv\Scripts\python.exe -m src.extract.usgs --start-date 2020-01-01 --end-date 2026-12-01 --dry-run
 .\.venv\Scripts\python.exe -m src.extract.usgs --start-date 2023-02-28 --end-date 2023-03-01
 ```
 
-For the full extraction through December 2, run the following after that UTC day ends. An earlier run that includes an open day is marked `provisional`.
+To refresh only the USGS snapshot for the verified production period, use the following command. The extractor marks a range that includes an open UTC day as `provisional`.
 
 ```powershell
-.\.venv\Scripts\python.exe -m src.extract.usgs --start-date 2020-01-01 --end-date 2026-12-02
+.\.venv\Scripts\python.exe -m src.extract.usgs --start-date 2020-01-01 --end-date 2026-12-01
 ```
 
 Both dates are inclusive. Defaults select earthquakes of magnitude 4.0 and above in the proposal's Eastern Mediterranean study rectangle, 32–43° N and 27–43° E. These coordinates define the study region independently of the national boundaries of Lebanon, Turkey and Cyprus. Use `--help` for magnitude and geographic options.
@@ -347,13 +350,13 @@ Run the offline tests with `.\.venv\Scripts\python.exe -m unittest discover -s t
 
 ## Preserved preliminary extraction script
 
-The original proof script is now located at `src/extract/proposal_proof.py`. Its extraction logic is unchanged and it uses paths relative to the project root. Run it only from the project root:
+The command below reproduces the original proposal proof. The script resolves its output paths relative to the working directory, so run it from the repository root only when refreshing that evidence.
 
 ```powershell
 .\.venv\Scripts\python.exe src\extract\proposal_proof.py
 ```
 
-> Warning: the script replaces its raw downloads, proof CSVs, and manifest when it runs. Do not execute it unless you intend to refresh those artifacts. Robust project-root path handling is planned for Milestone 2.
+> Rerunning this historical script replaces the proposal raw downloads, both proof CSVs and their manifest.
 
 ## Project layout
 
@@ -362,7 +365,7 @@ data/raw/        Original source downloads and extraction manifest
 data/proof/      Preserved evidence samples
 data/staging/    Milestone 3 staging and Milestone 4 validated snapshot directories
 data/warehouse/  SQLite star schema, quality quarantine and snapshot metadata
-src/             Extractors and packages for later pipeline stages
+src/             Extraction, transformation, quality validation and warehouse loading
 tests/           Offline extraction, transformation, quality and warehouse tests
 logs/            Per-run extraction logs and unified JSON summaries
 dashboard/       Read-only Plotly Dash explorer and local map geometry

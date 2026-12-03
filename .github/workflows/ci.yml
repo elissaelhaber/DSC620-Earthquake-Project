@@ -1,0 +1,38 @@
+name: Earthquake Explorer CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tests and pipeline smoke
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      - name: Install project dependencies
+        id: dependencies
+        run: |
+          python --version
+          python -m pip install -r requirements.txt
+          python -m pip check
+
+      - name: Run complete pytest suite
+        run: python -m pytest
+
+      - name: Run small end-to-end pipeline smoke test
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: python -m pytest -q -s tests/test_pipeline.py::test_ci_smoke

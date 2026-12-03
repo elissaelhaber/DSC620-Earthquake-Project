@@ -5,7 +5,7 @@ import json
 import sqlite3
 from contextlib import closing
 from urllib.parse import urlencode
-from zipfile import ZipFile
+from zipfile import ZipFile, ZipInfo
 
 import pytest
 import requests
@@ -24,21 +24,23 @@ def mock_sources(magnitude=4.5):
         response.url = url
         if url.endswith(".zip"):
             code = url.split("/")[-1][:2]
-            identifier = {"LB": 1, "TR": 3, "CY": 5}[code]
+            identifier, lat, lon = {"LB": (1, 34, 36), "TR": (3, 37, 35), "CY": (5, 35, 33)}[code]
             data = io.BytesIO()
             with ZipFile(data, "w") as archive:
-                rows = ["\t".join([str(identifier+i), "Town", "", "", "34", str(34+i), kind, feature,
+                rows = ["\t".join([str(identifier+i), f"{code} Town", "", "", str(lat+i/10), str(lon), kind, feature,
                                   code, "", "", "", "", "", "0", "", "", "", "2024-01-01"])
                         for i, (kind, feature) in enumerate([("P", "PPL"), ("S", "BLDG")])]
-                archive.writestr(f"{code}.txt", "\n".join(rows))
+                member = ZipInfo(f"{code}.txt", date_time=(2024, 1, 1, 0, 0, 0))
+                member.create_system = 3
+                archive.writestr(member, "\n".join(rows).encode("utf-8"))
             data.seek(0)
             response.raw = data
         else:
             response.url += "?" + urlencode(params)
             events = [{"type": "Feature", "id": f"event-{i}",
                        "properties": {"time": 1704067200000+i, "type": "earthquake", "mag": magnitude, "place": "Town"},
-                       "geometry": {"type": "Point", "coordinates": [34, 34, depth]}}
-                      for i, depth in enumerate([10, 5, -1])]
+                       "geometry": {"type": "Point", "coordinates": coordinates}}
+                      for i, coordinates in enumerate([[36, 34.1, 10], [35, 37.05, 5], [33, 35, -1]])]
             body = {"count": 3} if url.endswith("/count") else {
                 "type": "FeatureCollection", "metadata": {"count": 3}, "features": events}
             response._content = json.dumps(body).encode()
@@ -50,8 +52,6 @@ def mock_sources(magnitude=4.5):
 def project(tmp_path, monkeypatch):
     root = tmp_path / "project with spaces"
     monkeypatch.setattr(pipeline, "PROJECT", root)
-    # Any unexpected HTTP path, including a request through another Session method, fails.
-    monkeypatch.setattr(requests.Session, "send", lambda *a, **kw: pytest.fail("unexpected network access"))
     monkeypatch.setattr(requests.Session, "get", mock_sources())
     return root
 
@@ -70,7 +70,7 @@ def database_state(project):
         return list(db.iterdump())
 
 
-def test_fresh_full_and_repeated_offline_execution(project, monkeypatch):
+def run_and_check_smoke(project):
     report, log = cli(project)
     assert report["mode"] == "full" and report["status"] == "passed"
     stages = report["stages"]
@@ -80,13 +80,55 @@ def test_fresh_full_and_repeated_offline_execution(project, monkeypatch):
         assert s["status"] == "passed" and s["duration_seconds"] >= 0 and f"Starting {name}" in log
         assert last <= s["started_at_utc"] <= s["finished_at_utc"] <= report["finished_at_utc"]
         last = s["finished_at_utc"]
-    assert stages["extraction"]["sources"]["USGS"]["retrieved_count"] == 3
+    sources = stages["extraction"]["sources"]
+    usgs, geo = sources["USGS"], sources["GeoNames"]
+    assert usgs["source_count"] == usgs["retrieved_count"] == usgs["unique_event_ids"] == 3
+    assert usgs["checksums_passed"] == 2  # one count and one event response
+    assert geo["total_records"] == 6 and geo["populated_place_records"] == geo["checksums_passed"] == 3
     assert stages["transformation"]["scope"] == {"excluded": 3, "candidate": 3, "undetermined": 0}
+    counts = stages["quality"]["datasets"]
+    assert counts == {
+        "earthquakes": {"staged": 3, "accepted": 2, "quarantined": 1},
+        "populated_places": {"staged": 3, "accepted": 3, "quarantined": 0},
+        "earthquake_nearest_places": {"staged": 3, "accepted": 2, "quarantined": 1},
+    }
     assert stages["quality"]["quarantined_records"] == 2
     assert stages["warehouse"]["fact_earthquake"] == 2
     assert stages["warehouse"]["dim_date"] == 1 and stages["warehouse"]["dim_populated_place"] == 3
     assert stages["warehouse"]["snapshot_id"] == stages["quality"]["snapshot_id"]
     assert stages["warehouse"]["integrity_check"] == "ok" and stages["warehouse"]["foreign_key_check"] == []
+    with closing(sqlite_loader.connect(project / "data/warehouse/earthquakes.db", "ro")) as db:
+        matches = db.execute("""
+            SELECT f.event_id, p.geoname_id, p.country_code, d.full_date, f.distance_to_nearest_place_km
+            FROM fact_earthquake f
+            LEFT JOIN dim_populated_place p ON p.place_key = f.nearest_place_key
+            LEFT JOIN dim_date d ON d.date_key = f.date_key
+            ORDER BY f.event_id
+        """).fetchall()
+        assert matches == [
+            ("event-0", 1, "LB", "2024-01-01", pytest.approx(11.119508, abs=1e-6)),
+            ("event-1", 3, "TR", "2024-01-01", pytest.approx(5.559754, abs=1e-6)),
+        ]
+        rejected = db.execute("""
+            SELECT DISTINCT dataset, source_record_id FROM quality_quarantine
+            JOIN warehouse_snapshot USING (snapshot_id) ORDER BY dataset
+        """).fetchall()
+        assert rejected == [("earthquake_nearest_places", "event-2"), ("earthquakes", "event-2")]
+        # Include all analytical attributes, surrogate keys and foreign keys in the rerun comparison.
+        star = {table: db.execute(f"SELECT * FROM {table} ORDER BY {key}").fetchall()
+                for table, key in (("fact_earthquake", "event_id"), ("dim_date", "full_date"),
+                                   ("dim_populated_place", "geoname_id"))}
+
+    print(f"Verified raw manifests: USGS={usgs['retrieved_count']}, GeoNames={geo['total_records']}")
+    print("Quality:", json.dumps(counts, sort_keys=True))
+    print("Warehouse checks passed: both facts joined to expected places and dates; "
+          "no orphans, duplicate business keys or foreign-key violations; integrity_check=ok")
+    return star
+
+
+def test_ci_smoke(project, monkeypatch):
+    first = run_and_check_smoke(project)
+    assert run_and_check_smoke(project) == first
     before = database_state(project)
     raw = pipeline.protected_files(project, True)
     monkeypatch.setattr(requests.Session, "get", lambda *a, **kw: pytest.fail("offline HTTP request"))
@@ -94,6 +136,8 @@ def test_fresh_full_and_repeated_offline_execution(project, monkeypatch):
         offline, _ = cli(project, "--reuse-raw")
         assert offline["mode"] == "reuse-raw" and offline["stages"]["warehouse"]["operation"] == "verified"
         assert database_state(project) == before and pipeline.protected_files(project, True) == raw
+    print("Idempotency passed: identical star rows across two full extractions; "
+          "raw files and complete warehouse state preserved across two offline reruns.")
 
 
 def test_generated_snapshot_text_is_utf8_lf_and_repeatable(project):

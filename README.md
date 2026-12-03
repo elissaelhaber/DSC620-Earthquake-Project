@@ -52,6 +52,25 @@ Quality metadata and the warehouse load share a SQLite transaction in the integr
 
 Generated datasets, SQLite files, backups, run logs and the local virtual environment are intentionally excluded from Git. A fresh clone can build the warehouse with the full command above. The dashboard uses the committed local warehouse.
 
+## Continuous Integration (Bonus Extension)
+
+The `Earthquake Explorer CI` workflow runs on every push, on pull requests and on manual runs from the Actions tab. One GitHub-hosted Ubuntu job sets up Python 3.11, installs and checks `requirements.txt`, runs the complete pytest suite, then runs the small end-to-end pipeline as a separate step. These two automatic checks on each push implement the DSC 620 CI bonus.
+
+The smoke test calls the production pipeline CLI with a temporary project directory. Synthetic HTTP responses supply three USGS events and six GeoNames records across the Lebanon, Turkey and Cyprus ZIP files. This keeps the check reproducible from a clean clone and independent of live catalog revisions. The real extractors save the raw bytes and verify their manifests. Transformation stages three earthquakes, three populated places and three nearest-place rows. Quality quarantines the negative-depth event and its match. The loader produces two facts, three places and one date.
+
+The test checks the event-to-place and date relationships, business keys, SQLite integrity and foreign keys. It repeats the extraction and compares every fact and dimension column, including surrogate keys. Two further runs reuse the preserved raw files and compare the complete warehouse state. All pipeline files, logs and backups live under pytest's temporary directory.
+
+To reproduce the workflow from the repository root with a Python 3.11 virtual environment active, run:
+
+```shell
+python -m pip install -r requirements.txt
+python -m pip check
+python -m pytest
+python -m pytest -q -s tests/test_pipeline.py::test_ci_smoke
+```
+
+After pushing, open **Actions → Earthquake Explorer CI**, select the **push** run for your commit SHA, then open **Tests and pipeline smoke**. Expand **Run complete pytest suite** for the test total and **Run small end-to-end pipeline smoke test** for source counts, quality dispositions, warehouse checks and idempotency. A failing check marks the step and job red and exposes the pytest failure in its log. For bonus verification, confirm both steps and the run are green, then save the run URL, commit SHA and downloaded run logs.
+
 ## Milestone 7 dashboard
 
 From the project root, install the pinned dependencies in the Python 3.11 environment and start the application. These commands work in Windows CMD and PowerShell.
